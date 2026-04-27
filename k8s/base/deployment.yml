@@ -1,0 +1,100 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-inference-api
+  namespace: default
+  labels:
+    name: ml-inference-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ml-inference-api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: ml-inference-api
+        anti-affinity: ml-inference-api
+    spec:
+      # Optional initContainer pattern: copy model files from a shared volume
+      # (e.g. a PVC populated by a separate training pipeline) into an
+      # emptyDir that the app container then mounts read-only.
+      # Remove this block if you bake models into the image instead.
+      initContainers:
+        - name: model-loader
+          image: busybox:1.35
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - >
+              cp /remote_models/price_standard.joblib /shared/models/ 2>/dev/null || echo "price_standard model file not found";
+              cp /remote_models/price_premium.joblib /shared/models/ 2>/dev/null || echo "price_premium model file not found";
+              cp /remote_models/category_classifier.json /shared/models/ 2>/dev/null || echo "category_classifier model file not found";
+              echo "Models copy operation completed"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 250m
+              memory: 512Mi
+          volumeMounts:
+            - name: model-pv
+              mountPath: /remote_models
+              readOnly: true
+            - name: shared-models
+              mountPath: /shared/models
+      containers:
+        - name: ml-inference-api
+          image: APP_PLACEHOLDER
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 80
+              name: http
+          volumeMounts:
+            - name: shared-models
+              mountPath: /app/models
+              readOnly: true
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              cpu: 1000m
+              memory: 2Gi
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+      volumes:
+        - name: model-pv
+          persistentVolumeClaim:
+            claimName: ml-models-pvc
+        - name: shared-models
+          emptyDir: {}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    - key: anti-affinity
+                      operator: In
+                      values:
+                        - ml-inference-api
+                topologyKey: "kubernetes.io/hostname"

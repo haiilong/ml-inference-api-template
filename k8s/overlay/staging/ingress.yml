@@ -1,0 +1,19 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ml-inference-api
+  namespace: default
+  labels:
+    name: ml-inference-api
+spec:
+  rules:
+    - host: ml-inference-api.staging.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: ml-inference-api
+                port:
+                  name: http

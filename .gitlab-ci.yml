@@ -1,0 +1,89 @@
+# Replace these placeholder values with your registry / image / runner tags.
+variables:
+  REGISTRY: registry.example.com/your-org
+  PROJECT: ml-inference-api
+  APP_IMAGE: $REGISTRY/$PROJECT
+  IMAGE_TAG: $CI_COMMIT_SHORT_SHA
+
+stages:
+  - verify
+  - unit-test
+  - build
+  - deploy-staging
+  - e2e-test-staging
+  - deploy-production
+  - e2e-test-production
+
+uv-verify:
+  stage: verify
+  image: ghcr.io/astral-sh/uv:0.11.6-python3.12-bookworm-slim
+  tags: [docker]
+  script:
+    - uv lock --check
+    - uv sync --locked --no-dev
+
+unit-test:
+  stage: unit-test
+  tags: [docker]
+  script:
+    - docker buildx build -t $PROJECT-test:$IMAGE_TAG -f ./Dockerfile.test --load --progress=plain .
+    - docker run --rm $PROJECT-test:$IMAGE_TAG
+
+build:
+  stage: build
+  tags: [docker]
+  script:
+    - docker buildx build -t $APP_IMAGE:$IMAGE_TAG -f ./Dockerfile --push --progress=plain .
+  when: manual
+
+.deploy-template:
+  needs:
+    - job: build
+  script:
+    - cd $K8S_OVERLAY_PATH
+    - kubectl kustomize . | sed "s|APP_PLACEHOLDER|$APP_IMAGE:$IMAGE_TAG|g" | tee /tmp/k8s-manifests.yaml
+    - kubectl apply -f /tmp/k8s-manifests.yaml
+  when: manual
+
+deploy-staging:
+  extends: .deploy-template
+  stage: deploy-staging
+  tags: [k8s-stg]
+  variables:
+    K8S_OVERLAY_PATH: k8s/overlay/staging
+
+e2e-test-staging:
+  stage: e2e-test-staging
+  image: node:20
+  needs:
+    - job: deploy-staging
+  tags: [docker]
+  script:
+    - npm install node-fetch@2
+    - cd e2e
+    - for f in *.test.js; do E2E_BASE_URL="$STAGING_BASE_URL" node "$f" || exit 1; done
+  when: manual
+  allow_failure: false
+
+deploy-production:
+  extends: .deploy-template
+  stage: deploy-production
+  needs:
+    - job: e2e-test-staging
+  tags: [k8s-prod]
+  variables:
+    K8S_OVERLAY_PATH: k8s/overlay/production
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "master"'
+      when: manual
+
+e2e-test-production:
+  stage: e2e-test-production
+  image: node:20
+  tags: [docker]
+  script:
+    - npm install node-fetch@2
+    - cd e2e
+    - for f in *.test.js; do E2E_BASE_URL="$PRODUCTION_BASE_URL" node "$f" || exit 1; done
+  when: manual
+  allow_failure: false
